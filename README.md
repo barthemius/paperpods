@@ -25,52 +25,92 @@ Researchers often discover interesting papers while browsing, but cannot always 
 
 ## Quick start
 
+Install PaperPods globally with one command:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh && uv tool install --from git+https://github.com/barthemius/paperpods.git paperpods
+```
+
+Then run interactive setup:
+
+```bash
+paperpods setup
+```
+
+`paperpods setup` walks you through choosing your LLM/TTS providers, models, voices, default script settings, and API keys (saving non-secret defaults to `~/.config/paperpods/config.toml` and API keys to your OS keyring).
+
+Then process a paper:
+
+```bash
+paperpods process ./my-paper.pdf --audio
+```
+
+If you prefer local development from a cloned repo:
+
 1. Install uv if you do not already have it:
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-2. Install dependencies for the project:
-
-```bash
-uv sync --extra dev
-```
-
-This includes `fonttools`, which is required for robust PDF font decoding during text extraction.
-
-3. Create local env file and fill credentials:
+2. Configure settings interactively with `paperpods setup` (or copy `.env.example` to `.env` and fill credentials):
 
 ```bash
 cp .env.example .env
 # then edit .env with your keys
 ```
 
-4. Run the project without Poetry:
+3. Install PaperPods as a regular shell command (one-time):
 
 ```bash
+uv tool install --from . paperpods
+```
+
+4. Run it directly (no `uv run` prefix):
+
+```bash
+paperpods process ./my-paper.pdf --audio
+```
+
+For updates after pulling new changes:
+
+```bash
+uv tool install --from . --force paperpods
+```
+
+## Development workflow
+
+```bash
+uv sync --extra dev
 uv run paperpods process ./my-paper.pdf --audio
 ```
 
-If you want the `paperpods` command available directly in your shell:
-
-```bash
-uv tool install --editable .
-```
+`uv sync` includes `fonttools`, which is required for robust PDF font decoding during text extraction.
 
 ## CLI commands
 
-- `paperpods process <pdf_path> [--title ...] [--audio] [--script-length-mode capped|unlimited]`
+- `paperpods setup` Interactive setup wizard for providers, models, voices, defaults, and API keys.
+- `paperpods process <pdf_path> [--title ...] [--audio] [--style ...] [--formula-policy ...] [--script-length-mode capped|unlimited]`
 - `paperpods tui` Open a lightweight browser for generated scripts and audio files.
 - `paperpods status <job_id>`
 - `paperpods list-jobs`
 - `paperpods show-script <job_id> [--print-content]`
 
-## Environment variables
+## Configuration and environment variables
+
+Non-secret defaults can be stored in `~/.config/paperpods/config.toml` (or `$XDG_CONFIG_HOME/paperpods/config.toml`, or a custom path via `PAPERPODS_CONFIG_PATH`), created and updated by `paperpods setup`.
+
+Precedence order:
+- **Non-secret settings:** CLI flags > `~/.config/paperpods/config.toml` > `.env` / environment variables > built-in defaults
+- **API keys (secrets):** `.env` / environment variables > OS keyring (`paperpods`) — secrets are never written to `config.toml`
+
+Supported environment variables:
 
 - `PAPERPODS_DATA_DIR` (default: `~/.paperpods`)
 - `PAPERPODS_LLM_PROVIDER` (`openai` or `gemini`; default: `openai`)
 - `PAPERPODS_SCRIPT_LENGTH_MODE` (`capped` or `unlimited`; default: `capped`)
+- `PAPERPODS_STYLE` (`single-narrator-15-20min`, `single-narrator-8-12min`, or `two-host-dialogue-15-20min`; default: `single-narrator-15-20min`)
+- `PAPERPODS_FORMULA_POLICY` (`conceptual-plus-key-variables`, `high-level-only`, or `detailed-derivation-summary`; default: `conceptual-plus-key-variables`)
 - `OPENAI_API_KEY` (required when provider is `openai`)
 - `OPENAI_MODEL` (default: `gpt-4.1-mini`)
 - `GEMINI_API_KEY` (required when provider is `gemini`, and also used by Gemini TTS)
@@ -84,7 +124,18 @@ uv tool install --editable .
 - `GEMINI_TTS_STYLE` (Gemini speech style metadata; default: `natural, clear Received Pronunciation British English`)
 - `GEMINI_TTS_OUTPUT_FORMAT` (`mp3` or `wav`; default: `mp3`, MP3 conversion requires `ffmpeg`)
 
-PaperPods automatically loads these from `.env` in the project directory.
+PaperPods automatically loads `.env` in the project directory when present.
+
+If `.env` is missing (or a specific key is absent), PaperPods falls back to the OS keychain via `keyring`.
+If your OS has no keyring backend (for example, headless Linux), `paperpods setup` warns and offers to save keys to `.env` instead.
+
+Store keys in keyring (cross-platform):
+
+```bash
+python -m keyring set paperpods OPENAI_API_KEY
+python -m keyring set paperpods GEMINI_API_KEY
+python -m keyring set paperpods ELEVENLABS_API_KEY
+```
 
 ## Caching behavior
 

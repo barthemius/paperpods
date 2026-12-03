@@ -8,10 +8,17 @@ import typer
 
 from .app import build_pipeline
 from .config import load_settings
+from .setup import run_setup_wizard
 from .storage import JobStore
 
 logger = logging.getLogger("paperpods")
 app = typer.Typer(help="PaperPods: scientific-paper to podcast-script/audio CLI.")
+
+
+@app.command("setup")
+def setup_command() -> None:
+    """Interactive setup for PaperPods providers, defaults, and API keys."""
+    run_setup_wizard()
 
 
 @app.command()
@@ -19,12 +26,12 @@ def process(
     pdf_path: Path = typer.Argument(..., help="Path to a scientific PDF."),
     title: str | None = typer.Option(None, help="Optional custom paper title."),
     audio: bool = typer.Option(False, "--audio", help="Generate spoken audio using the configured TTS provider."),
-    style: str = typer.Option(
-        "single-narrator-15-20min",
+    style: str | None = typer.Option(
+        None,
         help="Script style preset (single-narrator-15-20min, single-narrator-8-12min, two-host-dialogue-15-20min).",
     ),
-    formula_policy: str = typer.Option(
-        "conceptual-plus-key-variables",
+    formula_policy: str | None = typer.Option(
+        None,
         help="Formula policy (conceptual-plus-key-variables, high-level-only, detailed-derivation-summary).",
     ),
     script_length_mode: str | None = typer.Option(
@@ -40,15 +47,17 @@ def process(
     logger.setLevel(log_level)
 
     settings = load_settings()
+    selected_style = style or settings.style
+    selected_formula_policy = formula_policy or settings.formula_policy
     selected_script_length_mode = script_length_mode or settings.script_length_mode
-    logger.info("Loading PaperPods settings from environment.")
+    logger.info("Loading PaperPods settings.")
     pipeline = build_pipeline(settings)
     try:
         result = pipeline.process(
             pdf_path=pdf_path,
             title=title,
-            style=style,
-            formula_policy=formula_policy,
+            style=selected_style,
+            formula_policy=selected_formula_policy,
             generate_audio=audio,
             script_length_mode=selected_script_length_mode,
             force_rerun=force_rerun,

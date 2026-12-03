@@ -6,6 +6,11 @@ from paperpods.app import build_pipeline
 from paperpods.config import DEFAULT_GEMINI_TTS_STYLE, Settings, load_settings
 
 
+@pytest.fixture(autouse=True)
+def _isolate_config_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAPERPODS_CONFIG_PATH", str(tmp_path / "isolated-config.toml"))
+
+
 def _base_settings(tmp_path: Path) -> Settings:
     return Settings(
         data_dir=tmp_path,
@@ -88,3 +93,38 @@ def test_load_settings_defaults_to_british_gemini_tts_style(
     settings = load_settings()
 
     assert settings.gemini_tts_style == DEFAULT_GEMINI_TTS_STYLE
+
+
+def test_load_settings_uses_keyring_when_env_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    monkeypatch.setattr("paperpods.config._read_secret_from_keyring", lambda name: f"{name}-keyring")
+
+    settings = load_settings()
+
+    assert settings.openai_api_key == "OPENAI_API_KEY-keyring"
+    assert settings.gemini_api_key == "GEMINI_API_KEY-keyring"
+    assert settings.elevenlabs_api_key == "ELEVENLABS_API_KEY-keyring"
+
+
+def test_load_settings_dotenv_overrides_keyring_secrets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / ".env").write_text(
+        "OPENAI_API_KEY=dotenv-openai\nGEMINI_API_KEY=dotenv-gemini\nELEVENLABS_API_KEY=dotenv-eleven\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("paperpods.config._read_secret_from_keyring", lambda _name: "from-keyring")
+
+    settings = load_settings()
+
+    assert settings.openai_api_key == "dotenv-openai"
+    assert settings.gemini_api_key == "dotenv-gemini"
+    assert settings.elevenlabs_api_key == "dotenv-eleven"
