@@ -9,6 +9,14 @@ from paperpods.config import DEFAULT_GEMINI_TTS_STYLE, Settings, load_settings
 @pytest.fixture(autouse=True)
 def _isolate_config_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PAPERPODS_CONFIG_PATH", str(tmp_path / "isolated-config.toml"))
+    for key in (
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "ELEVENLABS_API_KEY",
+        "OPENAI_MODEL",
+        "GEMINI_TTS_STYLE",
+    ):
+        monkeypatch.delenv(key, raising=False)
 
 
 def _base_settings(tmp_path: Path) -> Settings:
@@ -128,3 +136,31 @@ def test_load_settings_dotenv_overrides_keyring_secrets(
     assert settings.openai_api_key == "dotenv-openai"
     assert settings.gemini_api_key == "dotenv-gemini"
     assert settings.elevenlabs_api_key == "dotenv-eleven"
+
+
+def test_load_settings_env_overrides_dotenv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / ".env").write_text(
+        "\n".join(
+            [
+                "OPENAI_API_KEY=dotenv-openai",
+                "GEMINI_API_KEY=dotenv-gemini",
+                "OPENAI_MODEL=gpt-from-dotenv",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "shell-openai")
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-from-shell")
+    monkeypatch.setattr("paperpods.config._read_secret_from_keyring", lambda _name: "from-keyring")
+
+    settings = load_settings()
+
+    assert settings.openai_api_key == "shell-openai"
+    assert settings.openai_model == "gpt-from-shell"
+    # Unset in shell env -> falls back to .env (still overriding keyring)
+    assert settings.gemini_api_key == "dotenv-gemini"

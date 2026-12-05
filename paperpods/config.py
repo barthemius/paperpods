@@ -153,10 +153,10 @@ def _extract_toml_value(config_data: dict[str, object], spec: _SettingSpec) -> s
 
 
 def load_settings(*, config_path: Path | None = None) -> Settings:
-    """Load settings from config.toml, .env/environment variables, keyring, and defaults."""
+    """Load settings from config.toml, environment variables, .env, keyring, and defaults."""
     dotenv_path = find_dotenv(usecwd=True)
     if dotenv_path:
-        load_dotenv(dotenv_path=dotenv_path, override=True)
+        load_dotenv(dotenv_path=dotenv_path, override=False)
 
     resolved_config_path = config_path or get_config_path()
     config_data = _load_config_toml(resolved_config_path)

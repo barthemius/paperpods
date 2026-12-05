@@ -196,9 +196,12 @@ class PaperPodsPipeline:
             cached_job = self._store.find_cached_job(
                 pdf_sha256=pdf_hash,
                 require_audio=generate_audio,
+                provider=self._llm.provider_name,
+                model=self._llm.model_name,
+                style=style,
+                formula_policy=formula_policy,
+                script_length_mode=script_length_mode,
             )
-        if cached_job and (cached_job.script_length_mode or "capped").strip().lower() != script_length_mode.strip().lower():
-            cached_job = None
         if cached_job:
             if not cached_job.script_path:
                 raise RuntimeError("Cache metadata is invalid: missing script_path.")
@@ -211,10 +214,15 @@ class PaperPodsPipeline:
             )
 
         cached_script_job = None
-        if not force_rerun:
+        if not force_rerun and generate_audio:
             cached_script_job = self._store.find_cached_job(
                 pdf_sha256=pdf_hash,
                 require_audio=False,
+                provider=self._llm.provider_name,
+                model=self._llm.model_name,
+                style=style,
+                formula_policy=formula_policy,
+                script_length_mode=script_length_mode,
             )
         if generate_audio and cached_script_job and cached_script_job.script_path:
             logger.info("Generating missing audio from cached script for job %s", cached_script_job.id)

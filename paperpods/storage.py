@@ -5,6 +5,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+from .config import (
+    DEFAULT_FORMULA_POLICY,
+    DEFAULT_SCRIPT_LENGTH_MODE,
+    DEFAULT_SCRIPT_STYLE,
+)
 from .models import JobRecord
 
 
@@ -143,6 +148,11 @@ class JobStore:
         *,
         pdf_sha256: str,
         require_audio: bool,
+        provider: str | None = None,
+        model: str | None = None,
+        style: str | None = None,
+        formula_policy: str | None = None,
+        script_length_mode: str | None = None,
     ) -> JobRecord | None:
         with self._connect() as conn:
             rows = conn.execute(
@@ -161,6 +171,26 @@ class JobStore:
             if not job.script_path or not Path(job.script_path).exists():
                 continue
             if require_audio and (not job.audio_path or not Path(job.audio_path).exists()):
+                continue
+            if not _matches_cache_field(job.provider, provider, default="", lowercase=True):
+                continue
+            if not _matches_cache_field(job.model, model, default="", lowercase=False):
+                continue
+            if not _matches_cache_field(job.style, style, default=DEFAULT_SCRIPT_STYLE, lowercase=True):
+                continue
+            if not _matches_cache_field(
+                job.formula_policy,
+                formula_policy,
+                default=DEFAULT_FORMULA_POLICY,
+                lowercase=True,
+            ):
+                continue
+            if not _matches_cache_field(
+                job.script_length_mode,
+                script_length_mode,
+                default=DEFAULT_SCRIPT_LENGTH_MODE,
+                lowercase=True,
+            ):
                 continue
             return job
         return None
@@ -229,6 +259,23 @@ def _row_to_job(row: sqlite3.Row) -> JobRecord:
         created_at=datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.fromisoformat(row["updated_at"]),
     )
+
+
+def _matches_cache_field(
+    actual: str | None,
+    expected: str | None,
+    *,
+    default: str,
+    lowercase: bool,
+) -> bool:
+    """Compare an optional stored job setting against a requested cache filter."""
+    if expected is None:
+        return True
+    actual_norm = (actual or default).strip()
+    expected_norm = expected.strip()
+    if lowercase:
+        return actual_norm.lower() == expected_norm.lower()
+    return actual_norm == expected_norm
 
 
 def _now_iso() -> str:

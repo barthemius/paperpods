@@ -407,3 +407,155 @@ def test_pipeline_synthesizes_multi_chunk_wav_audio(tmp_path: Path) -> None:
     assert output_path.exists()
     with wave.open(str(output_path), "rb") as wav_file:
         assert wav_file.getnframes() > 0
+
+
+def test_pipeline_cache_respects_style_and_formula_policy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from paperpods import pipeline as pipeline_module
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "extract_pdf_text",
+        lambda _path: ExtractedPaper(
+            title="Paper",
+            text="Paper content",
+            formula_snippets=[],
+        ),
+    )
+
+    pdf_path = tmp_path / "paper.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4 paper")
+    store = JobStore(tmp_path / "paperpods.db")
+    llm = FakeLLM()
+    pipeline = PaperPodsPipeline(data_dir=tmp_path, store=store, llm=llm, tts=None)
+
+    first = pipeline.process(
+        pdf_path=pdf_path,
+        style="single-narrator-15-20min",
+        formula_policy="conceptual-plus-key-variables",
+        generate_audio=False,
+    )
+    diff_style = pipeline.process(
+        pdf_path=pdf_path,
+        style="two-host-dialogue-15-20min",
+        formula_policy="conceptual-plus-key-variables",
+        generate_audio=False,
+    )
+    diff_formula = pipeline.process(
+        pdf_path=pdf_path,
+        style="single-narrator-15-20min",
+        formula_policy="high-level-only",
+        generate_audio=False,
+    )
+    hit_first = pipeline.process(
+        pdf_path=pdf_path,
+        style="single-narrator-15-20min",
+        formula_policy="conceptual-plus-key-variables",
+        generate_audio=False,
+    )
+
+    assert llm.calls == 3
+    assert first.cached is False
+    assert diff_style.cached is False
+    assert diff_formula.cached is False
+    assert diff_style.job_id != first.job_id
+    assert diff_formula.job_id != first.job_id
+    assert hit_first.cached is True
+    assert hit_first.job_id == first.job_id
+
+
+def test_pipeline_audio_reuse_respects_script_settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from paperpods import pipeline as pipeline_module
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "extract_pdf_text",
+        lambda _path: ExtractedPaper(
+            title="Paper",
+            text="Paper content",
+            formula_snippets=[],
+        ),
+    )
+
+    pdf_path = tmp_path / "paper.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4 paper")
+    store = JobStore(tmp_path / "paperpods.db")
+    llm = FakeLLM()
+    pipeline = PaperPodsPipeline(data_dir=tmp_path, store=store, llm=llm, tts=FakeTTS())
+
+    first = pipeline.process(
+        pdf_path=pdf_path,
+        style="single-narrator-8-12min",
+        formula_policy="high-level-only",
+        script_length_mode="capped",
+        generate_audio=False,
+    )
+    diff_style_audio = pipeline.process(
+        pdf_path=pdf_path,
+        style="two-host-dialogue-15-20min",
+        formula_policy="high-level-only",
+        script_length_mode="capped",
+        generate_audio=True,
+    )
+    diff_length_audio = pipeline.process(
+        pdf_path=pdf_path,
+        style="single-narrator-8-12min",
+        formula_policy="high-level-only",
+        script_length_mode="unlimited",
+        generate_audio=True,
+    )
+    matching_audio = pipeline.process(
+        pdf_path=pdf_path,
+        style="single-narrator-8-12min",
+        formula_policy="high-level-only",
+        script_length_mode="capped",
+        generate_audio=True,
+    )
+
+    assert llm.calls == 3
+    assert diff_style_audio.cached is False
+    assert diff_length_audio.cached is False
+    assert matching_audio.cached is True
+    assert matching_audio.job_id == first.job_id
+    assert matching_audio.audio_path is not None
+    assert matching_audio.audio_path.exists()
+
+
+def test_pipeline_cache_respects_llm_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from paperpods import pipeline as pipeline_module
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "extract_pdf_text",
+        lambda _path: ExtractedPaper(
+            title="Paper",
+            text="Paper content",
+            formula_snippets=[],
+        ),
+    )
+
+    pdf_path = tmp_path / "paper.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4 paper")
+    store = JobStore(tmp_path / "paperpods.db")
+
+    llm_a = FakeLLM()
+    llm_a.model_name = "model-a"
+    pipeline_a = PaperPodsPipeline(data_dir=tmp_path, store=store, llm=llm_a, tts=None)
+
+    llm_b = FakeLLM()
+    llm_b.model_name = "model-b"
+    pipeline_b = PaperPodsPipeline(data_dir=tmp_path, store=store, llm=llm_b, tts=None)
+
+    first = pipeline_a.process(pdf_path=pdf_path, generate_audio=False)
+    second = pipeline_b.process(pdf_path=pdf_path, generate_audio=False)
+
+    assert llm_a.calls == 1
+    assert llm_b.calls == 1
+    assert first.cached is False
+    assert second.cached is False
+    assert second.job_id != first.job_id

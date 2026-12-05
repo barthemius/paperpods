@@ -101,8 +101,8 @@ uv run paperpods process ./my-paper.pdf --audio
 Non-secret defaults can be stored in `~/.config/paperpods/config.toml` (or `$XDG_CONFIG_HOME/paperpods/config.toml`, or a custom path via `PAPERPODS_CONFIG_PATH`), created and updated by `paperpods setup`.
 
 Precedence order:
-- **Non-secret settings:** CLI flags > `~/.config/paperpods/config.toml` > `.env` / environment variables > built-in defaults
-- **API keys (secrets):** `.env` / environment variables > OS keyring (`paperpods`) — secrets are never written to `config.toml`
+- **Non-secret settings:** CLI flags > `~/.config/paperpods/config.toml` > environment variables > `.env` > built-in defaults
+- **API keys (secrets):** environment variables > `.env` > OS keyring (`paperpods`) — secrets are never written to `config.toml`
 
 Supported environment variables:
 
