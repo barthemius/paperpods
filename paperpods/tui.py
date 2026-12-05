@@ -287,6 +287,8 @@ class PaperPodsBrowserApp(App):
             result = pipeline.process(
                 pdf_path=pdf_path,
                 generate_audio=generate_audio,
+                style=settings.style,
+                formula_policy=settings.formula_policy,
                 script_length_mode=settings.script_length_mode,
             )
             self.call_from_thread(self._set_progress, 100, message="Finalizing output…")
