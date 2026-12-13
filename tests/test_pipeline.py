@@ -559,3 +559,99 @@ def test_pipeline_cache_respects_llm_model(
     assert first.cached is False
     assert second.cached is False
     assert second.job_id != first.job_id
+
+
+def test_store_papers_crud_and_delete_job_safety(tmp_path: Path) -> None:
+    store = JobStore(tmp_path / "paperpods.db")
+    managed_pdf = tmp_path / "pdfs" / "paper.pdf"
+    managed_pdf.parent.mkdir(parents=True, exist_ok=True)
+    managed_pdf.write_bytes(b"%PDF-1.4")
+
+    record = store.upsert_paper(
+        pdf_sha256="hash-1",
+        title="Original Title",
+        original_pdf_path=tmp_path / "source.pdf",
+        managed_pdf_path=managed_pdf,
+    )
+    assert record.title == "Original Title"
+    assert store.get_paper("hash-1") is not None
+    assert len(store.list_papers()) == 1
+
+    shared_script = tmp_path / "scripts" / "shared.txt"
+    shared_script.parent.mkdir(parents=True, exist_ok=True)
+    shared_script.write_text("script", encoding="utf-8")
+    audio_1 = tmp_path / "audio" / "a1.mp3"
+    audio_1.parent.mkdir(parents=True, exist_ok=True)
+    audio_1.write_bytes(b"audio1")
+
+    job1 = store.create_job(
+        pdf_path=managed_pdf,
+        pdf_sha256="hash-1",
+        title="Original Title",
+        provider="fake",
+        model="fake-model",
+        style="single-narrator-15-20min",
+        formula_policy="conceptual-plus-key-variables",
+    )
+    store.update_job(job1, status="completed", script_path=shared_script, audio_path=audio_1)
+
+    job2 = store.create_job(
+        pdf_path=managed_pdf,
+        pdf_sha256="hash-1",
+        title="Original Title",
+        provider="fake",
+        model="fake-model",
+        style="two-host-dialogue-15-20min",
+        formula_policy="high-level-only",
+    )
+    store.update_job(job2, status="completed", script_path=shared_script)
+
+    assert store.delete_job(job1) is True
+    assert store.get_job(job1) is None
+    assert not audio_1.exists()
+    assert shared_script.exists()  # still referenced by job2
+
+    removed_count = store.delete_paper(pdf_sha256="hash-1")
+    assert removed_count == 2  # 1 remaining job + 1 paper row
+    assert store.get_paper("hash-1") is None
+    assert not shared_script.exists()
+    assert not managed_pdf.exists()
+
+
+def test_pipeline_emits_progress_and_synthesizes_audio_for_job(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from paperpods import pipeline as pipeline_module
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "extract_pdf_text",
+        lambda _path: ExtractedPaper(
+            title="Progress Paper",
+            text="Paper content",
+            formula_snippets=[],
+        ),
+    )
+
+    pdf_path = tmp_path / "paper.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4 progress")
+    store = JobStore(tmp_path / "paperpods.db")
+    pipeline = PaperPodsPipeline(data_dir=tmp_path, store=store, llm=FakeLLM(), tts=FakeTTS())
+
+    events: list[tuple[str, float, str]] = []
+    script_only = pipeline.process(
+        pdf_path=pdf_path,
+        generate_audio=False,
+        progress_callback=lambda stage, pct, msg: events.append((stage, pct, msg)),
+    )
+    assert [e[0] for e in events] == ["checking_cache", "extracting_pdf", "generating_script", "completed"]
+    assert script_only.audio_path is None
+
+    synth_events: list[tuple[str, float, str]] = []
+    with_audio = pipeline.synthesize_audio_for_job(
+        script_only.job_id,
+        progress_callback=lambda stage, pct, msg: synth_events.append((stage, pct, msg)),
+    )
+    assert with_audio.audio_path is not None
+    assert with_audio.audio_path.exists()
+    assert synth_events[-1][0] == "completed"

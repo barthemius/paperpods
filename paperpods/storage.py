@@ -10,7 +10,7 @@ from .config import (
     DEFAULT_SCRIPT_LENGTH_MODE,
     DEFAULT_SCRIPT_STYLE,
 )
-from .models import JobRecord
+from .models import JobRecord, PaperRecord
 
 
 class JobStore:
@@ -59,6 +59,19 @@ class JobStore:
                 conn.execute("ALTER TABLE jobs ADD COLUMN script_length_mode TEXT")
             if "tts_chunk_chars" not in columns:
                 conn.execute("ALTER TABLE jobs ADD COLUMN tts_chunk_chars INTEGER")
+
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS papers (
+                    pdf_sha256 TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    original_pdf_path TEXT NOT NULL,
+                    managed_pdf_path TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
 
     def create_job(
         self,
@@ -142,6 +155,117 @@ class JobStore:
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
             return [_row_to_job(row) for row in rows]
+
+    def list_jobs_for_pdf(self, *, pdf_sha256: str) -> list[JobRecord]:
+        """Return all jobs associated with a paper hash, newest first."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM jobs WHERE pdf_sha256 = ? ORDER BY created_at DESC",
+                (pdf_sha256,),
+            ).fetchall()
+            return [_row_to_job(row) for row in rows]
+
+    def upsert_paper(
+        self,
+        *,
+        pdf_sha256: str,
+        title: str,
+        original_pdf_path: Path,
+        managed_pdf_path: Path | None = None,
+    ) -> PaperRecord:
+        """Insert or update a managed paper record keyed by PDF SHA-256."""
+        now = _now_iso()
+        managed_str = str(managed_pdf_path) if managed_pdf_path else None
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO papers (pdf_sha256, title, original_pdf_path, managed_pdf_path, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(pdf_sha256) DO UPDATE SET
+                    title = COALESCE(NULLIF(excluded.title, ''), papers.title),
+                    original_pdf_path = excluded.original_pdf_path,
+                    managed_pdf_path = COALESCE(excluded.managed_pdf_path, papers.managed_pdf_path),
+                    updated_at = excluded.updated_at
+                """,
+                (pdf_sha256, title, str(original_pdf_path), managed_str, now, now),
+            )
+            row = conn.execute("SELECT * FROM papers WHERE pdf_sha256 = ?", (pdf_sha256,)).fetchone()
+        assert row is not None
+        return _row_to_paper(row)
+
+    def get_paper(self, pdf_sha256: str) -> PaperRecord | None:
+        """Return a managed paper record by SHA-256, if present."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM papers WHERE pdf_sha256 = ?", (pdf_sha256,)).fetchone()
+            return _row_to_paper(row) if row is not None else None
+
+    def list_papers(self, *, limit: int = 200) -> list[PaperRecord]:
+        """Return managed papers ordered by most recently updated."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM papers ORDER BY updated_at DESC LIMIT ?", (limit,)).fetchall()
+            return [_row_to_paper(row) for row in rows]
+
+    def delete_job(self, job_id: str, *, delete_artifacts: bool = True) -> bool:
+        """Delete a single job record and optionally unlink unreferenced artifacts inside data_dir."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT script_path, audio_path FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if row is None:
+                return False
+            cursor = conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+            if cursor.rowcount == 0:
+                return False
+
+            if delete_artifacts:
+                candidates = [p for p in (row["script_path"], row["audio_path"]) if p]
+                for path_str in candidates:
+                    ref_row = conn.execute(
+                        "SELECT 1 FROM jobs WHERE script_path = ? OR audio_path = ? LIMIT 1",
+                        (path_str, path_str),
+                    ).fetchone()
+                    if ref_row is None:
+                        self._unlink_inside_data_dir(Path(path_str))
+        return True
+
+    def delete_paper(self, *, pdf_sha256: str, delete_artifacts: bool = True) -> int:
+        """Delete a paper record, all its jobs, and optionally its artifacts and managed PDF."""
+        managed_pdf: str | None = None
+        artifact_paths: list[Path] = []
+        with self._connect() as conn:
+            paper_row = conn.execute(
+                "SELECT managed_pdf_path FROM papers WHERE pdf_sha256 = ?",
+                (pdf_sha256,),
+            ).fetchone()
+            if paper_row is not None:
+                managed_pdf = paper_row["managed_pdf_path"]
+
+            job_rows = conn.execute(
+                "SELECT script_path, audio_path FROM jobs WHERE pdf_sha256 = ?",
+                (pdf_sha256,),
+            ).fetchall()
+            for row in job_rows:
+                if row["script_path"]:
+                    artifact_paths.append(Path(row["script_path"]))
+                if row["audio_path"]:
+                    artifact_paths.append(Path(row["audio_path"]))
+
+            deleted_jobs = conn.execute("DELETE FROM jobs WHERE pdf_sha256 = ?", (pdf_sha256,)).rowcount
+            deleted_paper = conn.execute("DELETE FROM papers WHERE pdf_sha256 = ?", (pdf_sha256,)).rowcount
+
+        if delete_artifacts:
+            for artifact_path in set(artifact_paths):
+                self._unlink_inside_data_dir(artifact_path)
+            if managed_pdf:
+                self._unlink_inside_data_dir(Path(managed_pdf))
+        return deleted_jobs + deleted_paper
+
+    def _unlink_inside_data_dir(self, path: Path) -> None:
+        base_dir = self.db_path.parent.resolve()
+        try:
+            resolved = path.expanduser().resolve()
+            resolved.relative_to(base_dir)
+        except (OSError, ValueError):
+            return
+        resolved.unlink(missing_ok=True)
 
     def find_cached_job(
         self,
@@ -229,15 +353,20 @@ class JobStore:
                 (pdf_sha256,),
             )
 
-        base_dir = self.db_path.parent.resolve()
         for artifact_path in artifact_paths:
-            try:
-                resolved = artifact_path.expanduser().resolve()
-                resolved.relative_to(base_dir)
-            except (OSError, ValueError):
-                continue
-            resolved.unlink(missing_ok=True)
+            self._unlink_inside_data_dir(artifact_path)
         return cursor.rowcount
+
+
+def _row_to_paper(row: sqlite3.Row) -> PaperRecord:
+    return PaperRecord(
+        pdf_sha256=row["pdf_sha256"],
+        title=row["title"],
+        original_pdf_path=row["original_pdf_path"],
+        managed_pdf_path=row["managed_pdf_path"],
+        created_at=datetime.fromisoformat(row["created_at"]),
+        updated_at=datetime.fromisoformat(row["updated_at"]),
+    )
 
 
 def _row_to_job(row: sqlite3.Row) -> JobRecord:
