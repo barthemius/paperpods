@@ -251,6 +251,23 @@ def save_secret_to_keyring(name: str, value: str) -> tuple[bool, str | None]:
         return False, str(exc)
 
 
+def delete_secret_from_keyring(name: str) -> tuple[bool, str | None]:
+    """Remove a secret from the OS keyring if present. Returns (success, error_message)."""
+    try:
+        import keyring
+    except ImportError as exc:
+        return False, str(exc)
+
+    try:
+        keyring.delete_password(KEYRING_SERVICE_NAME, name)
+        return True, None
+    except Exception as exc:
+        err_name = type(exc).__name__
+        if err_name == "PasswordDeleteError":
+            return True, None
+        return False, str(exc)
+
+
 def upsert_dotenv_secrets(secrets: dict[str, str], dotenv_path: Path | None = None) -> Path:
     """Write or update secret keys in a .env file with restrictive permissions."""
     existing = find_dotenv(usecwd=True)
